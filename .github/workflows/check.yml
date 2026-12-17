@@ -1,0 +1,47 @@
+# Checks submitted scenes. They're untrusted, so this job can only read, and has no secrets.
+name: Check scenes
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Tandem3D
+        run: |
+          pip install "tandem3d @ git+https://github.com/${GITHUB_REPOSITORY_OWNER}/tandem3d"
+          python -m playwright install --with-deps chromium
+          # Chromium's own sandbox needs this on Ubuntu 24.04
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Check each changed scene
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff --name-only -z "$BASE...HEAD" > changed
+          python - <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+          files = [x for x in Path("changed").read_text().split("\0") if x]
+          outside = [f for f in files if not f.startswith("scenes/") or f.count("/") != 2]
+          if outside:
+              sys.exit("A scene submission may only change files in scenes/ID/. Also changed: " + ", ".join(map(repr, outside)))
+          folders = sorted({f.split("/")[1] for f in files})
+          if len(folders) > 3:
+              sys.exit("Please submit at most 3 scenes at a time.")
+          bad = 0
+          for f in folders:
+              p = Path("scenes", f)
+              if p.is_dir():
+                  print(repr(f), flush=True)
+                  bad |= subprocess.run(["tandem3d", "library", "check", str(p)]).returncode
+          sys.exit(bad)
+          PY
